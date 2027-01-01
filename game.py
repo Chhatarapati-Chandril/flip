@@ -12,11 +12,11 @@
 # along with this library; if not, write to the Free Software
 # Foundation, 51 Franklin Street, Suite 500 Boston, MA 02110-1335 USA
 
-from gi.repository import Gdk, GdkPixbuf, Gtk, GObject
+from gi.repository import Gdk, GdkPixbuf, Gtk, GObject, GLib
 import cairo
 
 import os
-from math import sqrt
+from math import pi, sqrt
 from random import uniform
 import time
 from gettext import gettext as _
@@ -64,6 +64,8 @@ class Game():
         self.we_are_sharing = False
         self._edge = 4
         self._move_list = []
+        self._solve_source = None
+        self._solve_dot = None
         self.best_time = self.load_best_time()
         self.paused_time = 0
         self.gameover_flag = None
@@ -80,6 +82,7 @@ class Game():
 
     def _generate_grid(self):
         ''' Make a new set of dots for a grid of size edge '''
+        self._stop_solving()
         i = 0
         self._sprites = Sprites(self._canvas)
         self._dots = []
@@ -108,6 +111,7 @@ class Game():
 
     def _all_clear(self):
         ''' Things to reinitialize when starting up a new game. '''
+        self._stop_solving()
 
         self._move_list = []
 
@@ -281,6 +285,7 @@ class Game():
             return
 
         if spr.type is not None:
+            self._stop_solving()
             self._flip_them(self._dots.index(spr))
             self._test_game_over()
 
@@ -290,11 +295,32 @@ class Game():
         return True
 
     def solve(self):
-        ''' Solve the puzzle by undoing moves '''
-        if self._move_list == []:
+        ''' Solve the puzzle by undoing moves one at a time '''
+        if self._solve_source is not None:
             return
-        self._flip_them(self._move_list.pop(), append=False)
-        GObject.timeout_add(750, self.solve)
+        if self._solve_step():
+            self._solve_source = GLib.timeout_add(750, self._solve_step)
+
+    def _solve_step(self):
+        self._clear_solve_dot()
+        if not self._move_list:
+            self._solve_source = None
+            return False
+        self._solve_dot = self._move_list.pop()
+        self._flip_them(self._solve_dot, append=False)
+        self._dots[self._solve_dot].inval()
+        return True
+
+    def _clear_solve_dot(self):
+        if self._solve_dot is not None:
+            self._dots[self._solve_dot].inval()
+            self._solve_dot = None
+
+    def _stop_solving(self):
+        if self._solve_source is not None:
+            GLib.source_remove(self._solve_source)
+            self._solve_source = None
+        self._clear_solve_dot()
 
     def _flip_them(self, dot, append=True):
         ''' flip the dot and its neighbors '''
@@ -320,6 +346,7 @@ class Game():
 
     def remote_button_press(self, dot):
         ''' Receive a button press from a sharer '''
+        self._stop_solving()
         self._flip_them(dot)
         self._test_game_over()
 
@@ -357,6 +384,27 @@ class Game():
 
     def __draw_cb(self, canvas, cr):
         self._sprites.redraw_sprites(cr=cr)
+        self._draw_solve_dot(cr)
+
+    def _draw_solve_dot(self, cr):
+        ''' Mark the coin clicked by the automatic solver, not its neighbors. '''
+        if self._solve_dot is None:
+            return
+        dot = self._dots[self._solve_dot]
+        x, y = dot.get_xy()
+        width, height = dot.get_dimensions()
+        size = min(width, height)
+        cr.save()
+        cr.new_path()
+        cr.arc(x + width / 2., y + height / 2., size / 4., 0, 2 * pi)
+        # A black and white ring remains visible on either coin color.
+        cr.set_line_width(size / 10.)
+        cr.set_source_rgb(0, 0, 0)
+        cr.stroke_preserve()
+        cr.set_line_width(size / 20.)
+        cr.set_source_rgb(1, 1, 1)
+        cr.stroke()
+        cr.restore()
 
     def do_expose_event(self, event):
         ''' Handle the expose-event by drawing '''
@@ -367,6 +415,7 @@ class Game():
         cr.clip()
         # Refresh sprite list
         self._sprites.redraw_sprites(cr=cr)
+        self._draw_solve_dot(cr)
 
     def _destroy_cb(self, win, event):
         Gtk.main_quit()
